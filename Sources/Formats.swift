@@ -63,7 +63,7 @@ extension Array where Element == Media {
         ($0.path.dropLast() + [$0.stem]).joined(separator: "/").lowercased()
       })
     return filter { item in
-      if mediaTypes.contains(item.kind) { return true }
+      if mediaTypes.contains(item.kind) || item.isGoProPreview { return true }
       guard item.kind == "XML" else { return false }
       return movies.contains(
         (item.path.dropLast() + [item.stem]).joined(separator: "/").lowercased())
@@ -79,11 +79,14 @@ struct Review {
   let selected: [Media]
   let fresh: [Media]
   let probable: [Media]
-  init(_ items: [Media], filter: Status?, group: MediaGroup?, search: String, selection: Set<UUID>)
-  {
+  init(
+    _ items: [Media], filter: Status?, group: MediaGroup?, search: String, selection: Set<UUID>,
+    brand: CameraBrand? = nil
+  ) {
     let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
     rows = items.filter { item in
-      (filter == nil || item.status == filter) && (group == nil || item.group == group)
+      (brand == nil || item.brand == brand) && (filter == nil || item.status == filter)
+        && (group == nil || item.group == group)
         && (query.isEmpty || item.name.localizedCaseInsensitiveContains(query)
           || item.format.localizedCaseInsensitiveContains(query))
     }

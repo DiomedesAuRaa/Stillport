@@ -127,6 +127,9 @@ extension PTP {
     return
       "camera|\(camera.usbVendorID)|\(camera.usbProductID)|\(uid)|\(store ?? 0)|\(date.timeIntervalSince1970)|\(modified)"
   }
+  var brand: CameraBrand {
+    CameraBrand.identify(vendor: Int(camera.usbVendorID), name: camera.name)
+  }
   func catalog() async throws -> [Media] {
     let stores = try ids(await get(0x1004))
     var queue = stores.map { ($0, UInt32.max, stores.count > 1 ? ["Card-\($0 >> 16)"] : []) }
@@ -163,7 +166,8 @@ extension PTP {
           continue
         }
         let date = formatter.date(from: String(try string().prefix(15)))
-        let identity = cameraIdentity(date, modified: try string(), store: store)
+        let modified = try string()
+        let identity = cameraIdentity(date, modified: modified, store: store)
         let size = Int64(info.word(8))
         result.append(
           Media(
@@ -179,7 +183,8 @@ extension PTP {
                 throw Problem("Requires 64-bit reader")
               }
               return try await get(0x101b, h, start, UInt32(length))
-            }, preview: { try? await get(0x100a, h) }, sourceIdentity: { identity }))
+            }, preview: { try? await get(0x100a, h) }, sourceIdentity: { identity },
+            modified: formatter.date(from: String(modified.prefix(15))), brand: brand))
       }
     }
     return result
@@ -201,7 +206,7 @@ extension PTP {
         modified: String(file.modificationDate?.timeIntervalSince1970 ?? 0))
       return Media(
         path: path, size: file.fileSize == UInt32.max ? 0 : file.fileSize,
-        date: file.creationDate ?? file.modificationDate,
+        date: file.creationDate,
         read: { offset, length in
           try await timedRead { finish in
             file.requestReadData(atOffset: offset, length: Int64(length)) { data, error in
@@ -217,7 +222,7 @@ extension PTP {
           await withCheckedContinuation { c in
             file.requestThumbnailData(options: nil) { data, _ in c.resume(returning: data) }
           }
-        }, sourceIdentity: { identity })
+        }, sourceIdentity: { identity }, modified: file.modificationDate, brand: brand)
     }
   }
 }
@@ -237,7 +242,8 @@ extension PTP {
             guard other.size > UInt32.max else { throw Problem("Inconsistent file sizes") }
             raw[i] = Media(
               path: item.path, size: other.size, date: item.date ?? other.date, read: other.read,
-              preview: other.preview, sourceIdentity: item.sourceIdentity)
+              preview: other.preview, sourceIdentity: item.sourceIdentity,
+              modified: item.modified ?? other.modified, brand: item.brand)
           } else {
             raw[i].preview = {
               if let data = await item.preview(), !data.isEmpty { return data }
@@ -246,7 +252,8 @@ extension PTP {
             if item.date == nil {
               raw[i] = Media(
                 path: item.path, size: item.size, date: other.date, read: item.read,
-                preview: item.preview, sourceIdentity: other.sourceIdentity)
+                preview: item.preview, sourceIdentity: other.sourceIdentity,
+                modified: item.modified ?? other.modified, brand: item.brand)
             }
           }
         }

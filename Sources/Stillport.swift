@@ -83,6 +83,9 @@ struct Dashboard: View {
   @EnvironmentObject var lib: Library
   @AppStorage("grid") var grid = false
   @LocalState var search = ""
+  @LocalState private var brand: CameraBrand?
+  @LocalState private var showFolderGuide = false
+  @LocalState private var openFolderSettings = false
   @LocalState var group: MediaGroup?
   @LocalState var anchor: UUID?
   var hasSource: Bool { lib.card != nil || lib.camera != nil || !lib.items.isEmpty }
@@ -90,7 +93,8 @@ struct Dashboard: View {
 
   var body: some View {
     let review = Review(
-      lib.items, filter: lib.filter, group: group, search: search, selection: lib.selected)
+      lib.items, filter: lib.filter, group: group, search: search, selection: lib.selected,
+      brand: brand)
     HStack(spacing: 0) {
       if hasSource || !lib.cameras.isEmpty || !lib.volumes.isEmpty {
         VStack(alignment: .leading, spacing: 0) {
@@ -144,6 +148,11 @@ struct Dashboard: View {
       }.frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: .textBackgroundColor))
     }
+    .sheet(isPresented: $showFolderGuide) {
+      FolderGuide(configure: openFolderSettings).environmentObject(lib)
+    }
+    .onChange(of: brand) { clearSelection() }
+    .onChange(of: lib.monthScope) { clearFilters() }
     .onChange(of: lib.source) { clearFilters() }
     .onChange(of: lib.folder) { old, _ in if old != nil { clearFilters() } }
     .onChange(of: lib.tree) { clearFilters() }
@@ -156,6 +165,10 @@ struct Dashboard: View {
     anchor = nil
   }
   func clearFilters() {
+    brand = nil
+    clearSidebarFilters()
+  }
+  func clearSidebarFilters() {
     search = ""
     group = nil
     lib.filter = nil
@@ -163,7 +176,8 @@ struct Dashboard: View {
   }
 
   var sidebar: some View {
-    VStack(alignment: .leading, spacing: 6) {
+    let cameraItems = lib.items.filter { brand == nil || $0.brand == brand }
+    return VStack(alignment: .leading, spacing: 6) {
       HStack {
         Text("Source").font(.headline).foregroundStyle(.secondary)
         Spacer()
@@ -193,11 +207,11 @@ struct Dashboard: View {
         Divider().padding(.vertical, 10)
         Text(checked ? "In this destination" : "Source files").font(.headline).foregroundStyle(
           .secondary)
-        let counts = Dictionary(grouping: lib.items, by: \.status)
+        let counts = Dictionary(grouping: cameraItems, by: \.status)
         sideRow(
-          "All files", icon: "square.stack", count: lib.items.count, tint: .primary,
+          "All files", icon: "square.stack", count: cameraItems.count, tint: .primary,
           on: lib.filter == nil && group == nil && search.isEmpty
-        ) { clearFilters() }
+        ) { clearSidebarFilters() }
         if checked {
           ForEach([Status.fresh, .probable, .duplicate, .imported, .conflict, .failed], id: \.self)
           { state in
@@ -208,27 +222,27 @@ struct Dashboard: View {
               title, icon: state.icon, count: counts[state]?.count ?? 0, tint: state.color,
               on: lib.filter == state
             ) {
-              clearFilters()
+              clearSidebarFilters()
               lib.filter = state
             }
           }
         }
         Divider().padding(.vertical, 8)
         Text("File types").font(.headline).foregroundStyle(.secondary)
-        let groups = Dictionary(grouping: lib.items, by: \.group)
+        let groups = Dictionary(grouping: cameraItems, by: \.group)
         ForEach(MediaGroup.allCases, id: \.self) { kind in
           if let matches = groups[kind] {
             sideRow(
               kind.rawValue, icon: kind.icon, count: matches.count, tint: .secondary,
               on: group == kind
             ) {
-              clearFilters()
+              clearSidebarFilters()
               group = kind
             }
           }
         }
-        if !lib.tree && lib.all.count > lib.items.count {
-          Button("Include other files and preserve folders (\(lib.all.count))") {
+        if !lib.tree && lib.otherFileCount > 0 {
+          Button("Include \(lib.otherFileCount) other files and preserve folders") {
             lib.setTree(true)
           }
           .buttonStyle(.link).font(.callout).help(
@@ -287,6 +301,7 @@ struct Dashboard: View {
       VStack(alignment: .leading, spacing: 3) {
         Text(
           (lib.restored ? "Last destination for this camera" : "Import to")
+            + (lib.monthScope.map { " · " + $0.title + " only" } ?? "")
             + (lib.tree ? " · Preserve folders" : "")
         ).foregroundStyle(.secondary)
           .font(.caption.weight(.medium))
@@ -306,6 +321,10 @@ struct Dashboard: View {
           ).help(folder.path).textSelection(.enabled)
         }
       }.frame(maxWidth: .infinity, alignment: .leading)
+      Button("Month or Trip…") {
+        openFolderSettings = false
+        showFolderGuide = true
+      }
       if lib.folder == nil {
         if lib.unavailableDestination != nil { Button("Retry") { lib.retryDestination() } }
         Button("Choose Folder…") { lib.choose(true) }.buttonStyle(.borderedProminent)
@@ -329,6 +348,10 @@ struct Dashboard: View {
           }
         }
         Divider()
+        Toggle(
+          "Show GoPro preview files",
+          isOn: Binding(
+            get: { lib.includeGoProPreviews }, set: { lib.setIncludeGoProPreviews($0) }))
         Toggle(
           "Preserve folders and include sidecars",
           isOn: Binding(get: { lib.tree }, set: { lib.setTree($0) }))
@@ -360,6 +383,13 @@ struct Dashboard: View {
         Button("Choose Card or Folder…") { lib.choose(false) }.controlSize(.large).buttonStyle(
           .borderedProminent
         ).tint(.blue)
+        if hasSource && lib.hiddenPreviewCount > 0 {
+          Button("Show GoPro Previews") { lib.setIncludeGoProPreviews(true) }
+        }
+        Button("Set Up Import Folders…") {
+          openFolderSettings = true
+          showFolderGuide = true
+        }
         if !hasSource && lib.volumes.isEmpty && lib.cameras.isEmpty {
           Button("History & Errors") {
             lib.record("Opened history")
@@ -371,43 +401,70 @@ struct Dashboard: View {
   }
 
   func toolbar(_ review: Review) -> some View {
-    HStack(spacing: 10) {
-      HStack(spacing: 6) {
-        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-        TextField("Search name or format", text: $search).textFieldStyle(.plain)
-        if !search.isEmpty {
-          Button {
-            search = ""
-          } label: {
-            Image(systemName: "xmark.circle.fill")
-          }.buttonStyle(.plain)
-        }
-      }.padding(6).background(Color.secondary.opacity(0.09), in: RoundedRectangle(cornerRadius: 7))
+    VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 10) {
+        HStack(spacing: 6) {
+          Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+          TextField("Search name or format", text: $search).textFieldStyle(.plain)
+          if !search.isEmpty {
+            Button {
+              search = ""
+            } label: {
+              Image(systemName: "xmark.circle.fill")
+            }.buttonStyle(.plain)
+          }
+        }.padding(6).background(
+          Color.secondary.opacity(0.09), in: RoundedRectangle(cornerRadius: 7)
+        )
         .frame(maxWidth: 230)
-      Button("Select Visible") { lib.selected = Set(review.rows.map(\.id)) }.disabled(
-        review.rows.isEmpty
-      ).keyboardShortcut("a")
-      Spacer()
-      Menu {
-        Picker("Sort by", selection: $lib.order) {
-          ForEach(Order.allCases, id: \.self) { Text($0.rawValue) }
+        Button("Select Visible") { lib.selected = Set(review.rows.map(\.id)) }.disabled(
+          review.rows.isEmpty
+        ).keyboardShortcut("a")
+        Spacer()
+        Menu {
+          Picker("Sort by", selection: $lib.order) {
+            ForEach(Order.allCases, id: \.self) { Text($0.rawValue) }
+          }
+          Divider()
+          Button(lib.ascending ? "Sort Descending" : "Sort Ascending") { lib.ascending.toggle() }
+        } label: {
+          Label(lib.order.rawValue, systemImage: lib.ascending ? "arrow.up" : "arrow.down")
+        }.fixedSize()
+        Picker("View", selection: $grid) {
+          Image(systemName: "list.bullet").tag(false).accessibilityLabel("List")
+          Image(systemName: "square.grid.2x2").tag(true).accessibilityLabel("Grid")
+        }.labelsHidden().pickerStyle(.segmented).frame(width: 76)
+      }
+      HStack {
+        Picker("Camera type", selection: $brand) {
+          Text("All Cameras").tag(nil as CameraBrand?)
+          ForEach(CameraBrand.allCases, id: \.self) { type in
+            Text(type.rawValue).tag(Optional(type))
+              .disabled(!lib.items.contains { $0.brand == type })
+          }
+        }.pickerStyle(.segmented).fixedSize()
+        Spacer()
+        if lib.hiddenPreviewCount > 0 {
+          Button("\(lib.hiddenPreviewCount) GoPro previews hidden") {
+            lib.setIncludeGoProPreviews(true)
+          }
+          .buttonStyle(.link).help("Show low-resolution LRV and thumbnail THM files")
+        } else if lib.includeGoProPreviews && lib.all.contains(where: \.isGoProPreview) {
+          Button("Hide GoPro previews") { lib.setIncludeGoProPreviews(false) }.buttonStyle(.link)
         }
-        Divider()
-        Button(lib.ascending ? "Sort Descending" : "Sort Ascending") { lib.ascending.toggle() }
-      } label: {
-        Label(lib.order.rawValue, systemImage: lib.ascending ? "arrow.up" : "arrow.down")
-      }.fixedSize()
-      Picker("View", selection: $grid) {
-        Image(systemName: "list.bullet").tag(false).accessibilityLabel("List")
-        Image(systemName: "square.grid.2x2").tag(true).accessibilityLabel("Grid")
-      }.labelsHidden().pickerStyle(.segmented).frame(width: 76)
+      }
     }.padding(.horizontal, 20).padding(.vertical, 10).disabled(lib.busy)
   }
   @ViewBuilder func content(_ review: Review) -> some View {
     let rows = review.rows.sorted { left, right in
       let (a, b) = lib.ascending ? (left, right) : (right, left)
       switch lib.order {
-      case .date where a.date != b.date: return (a.date ?? .distantPast) < (b.date ?? .distantPast)
+      case .date where left.date != right.date:
+        guard let first = a.date, let second = b.date else { return left.date != nil }
+        return first < second
+      case .modified where left.modified != right.modified:
+        guard let first = a.modified, let second = b.modified else { return left.modified != nil }
+        return first < second
       case .size where a.size != b.size: return a.size < b.size
       case .kind where a.group != b.group: return a.group.rawValue < b.group.rawValue
       case .kind where a.kind != b.kind: return a.kind < b.kind
@@ -445,6 +502,7 @@ struct Dashboard: View {
   }
   func cell(_ item: Media) -> some View {
     let selected = lib.selected.contains(item.id)
+    let shownDate = lib.order == .modified ? item.modified : item.date
     let relative = lib.tree ? item.path.joined(separator: "/") : item.name
     let full = lib.folder?.appendingPathComponent(relative).path
     let layout =
@@ -465,7 +523,7 @@ struct Dashboard: View {
           Text(bytes(item.size)).monospacedDigit()
           if grid {
             Spacer(minLength: 0)
-            Text(item.date?.formatted(date: .abbreviated, time: .omitted) ?? "")
+            Text(shownDate?.formatted(date: .abbreviated, time: .omitted) ?? "")
           }
         }.font(.caption).foregroundStyle(.secondary).lineLimit(1)
         if !grid && [.failed, .conflict].contains(item.status) {
@@ -478,7 +536,7 @@ struct Dashboard: View {
         }
       }.frame(maxWidth: .infinity, alignment: .leading)
       if !grid {
-        Text(item.date?.formatted(date: .abbreviated, time: .shortened) ?? "Date unknown")
+        Text(shownDate?.formatted(date: .abbreviated, time: .shortened) ?? "Date unknown")
           .font(.callout).foregroundStyle(.secondary).frame(width: 162, alignment: .leading)
       }
       if item.status != .unchecked {

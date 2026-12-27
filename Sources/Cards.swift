@@ -1,14 +1,16 @@
+import AVFoundation
 import AppKit
+import ImageIO
 import QuickLookThumbnailing
 
 let videoTypes: Set<String> = [
   "MP4", "MOV", "MXF", "MTS", "M2TS", "AVI", "CRM", "R3D", "MKV", "MPG", "MPEG", "MOD", "TOD",
-  "LRV", "M4V", "M2T", "VOB", "BRAW",
+  "LRV", "360", "M4V", "M2T", "VOB", "BRAW",
 ]
 let mediaTypes = videoTypes.union([
   "JPG", "JPEG", "HEIC", "HEIF", "HIF", "CR2", "CR3", "CRW", "RAW", "DNG", "NEF", "NRW", "ARW",
   "ORF", "RW2", "RAF", "SRW", "PEF", "TIF", "TIFF", "PNG", "WAV", "MP3", "AVIF", "WEBP", "MPO",
-  "BMP", "GIF",
+  "BMP", "GIF", "GPR",
 ])
 
 func cardFiles(_ base: URL) throws -> [Media] {
@@ -25,6 +27,9 @@ func cardFiles(_ base: URL) throws -> [Media] {
         return false
       })
   else { throw Problem("Cannot open card") }
+  let dateParser = DateFormatter()
+  dateParser.locale = Locale(identifier: "en_US_POSIX")
+  dateParser.dateFormat = "yyyy:MM:dd HH:mm:ss"
   var files = [Media]()
   for case let url as URL in entries {
     try Task.checkCancellation()
@@ -33,9 +38,24 @@ func cardFiles(_ base: URL) throws -> [Media] {
       continue
     }
     let path = Array(url.pathComponents.dropFirst(base.pathComponents.count))
+    var brand = CameraBrand.identify(path: [base.lastPathComponent] + path)
+    var captured: Date?
+    let ext = url.pathExtension.uppercased()
+    if mediaTypes.contains(ext), !videoTypes.contains(ext), !["WAV", "MP3"].contains(ext),
+      let image = CGImageSourceCreateWithURL(url as CFURL, nil),
+      let properties = CGImageSourceCopyPropertiesAtIndex(image, 0, nil) as? [CFString: Any]
+    {
+      let tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
+      let identified = CameraBrand.identify(
+        vendor: 0, name: tiff?[kCGImagePropertyTIFFMake] as? String)
+      if identified != .other { brand = identified }
+      let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any]
+      captured = (exif?[kCGImagePropertyExifDateTimeOriginal] as? String).flatMap(
+        dateParser.date(from:))
+    }
     files.append(
       Media(
-        path: path, size: Int64(size), date: info.creationDate ?? info.contentModificationDate,
+        path: path, size: Int64(size), date: captured ?? info.creationDate,
         read: { offset, length in
           let current = try URL(fileURLWithPath: url.path).resourceValues(forKeys: keys)
           guard current.fileSize == size,
@@ -57,8 +77,33 @@ func cardFiles(_ base: URL) throws -> [Media] {
         sourceIdentity: {
           guard let stamp = FileStamp(url, size: Int64(size)) else { return nil }
           return "file|" + url.standardizedFileURL.path + "|" + stamp.identifier(url)
-        }))
+        }, modified: info.contentModificationDate, brand: brand))
   }
   if let failure { throw failure }
   return files
+}
+
+// Use embedded recording dates where AVFoundation can read them. Camera formats
+// without supported metadata keep their filesystem creation date.
+func withVideoCaptureDates(_ items: [Media], under root: URL) async -> [Media] {
+  var result = items
+  let videos = items.indices.filter { items[$0].group == .movies || items[$0].group == .proxies }
+  for start in stride(from: 0, to: videos.count, by: 6) {
+    if Task.isCancelled { break }
+    let end = min(start + 6, videos.count)
+    await withTaskGroup(of: (Int, Date?).self) { group in
+      for i in videos[start..<end] {
+        let url = items[i].path.reduce(root) { $0.appendingPathComponent($1) }
+        group.addTask {
+          let asset = AVURLAsset(url: url)
+          guard let metadata = try? await asset.load(.creationDate) else { return (i, nil) }
+          return (i, try? await metadata.load(.dateValue))
+        }
+      }
+      for await (i, date) in group {
+        if let date, date.timeIntervalSince1970 > 0 { result[i].date = date }
+      }
+    }
+  }
+  return result
 }

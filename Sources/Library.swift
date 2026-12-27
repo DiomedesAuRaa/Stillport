@@ -4,7 +4,8 @@ import SwiftUI
 func bytes(_ n: Int64) -> String { ByteCountFormatter.string(fromByteCount: n, countStyle: .file) }
 enum Order: String, CaseIterable {
   case name = "Filename"
-  case date = "Capture date"
+  case date = "Date taken / created"
+  case modified = "Date modified"
   case size = "Size"
   case kind = "Type"
 }
@@ -57,6 +58,12 @@ enum History {
       "Verified.sqlite")
   ) {
     self.preferences = preferences
+    archiveRoot = preferences.string(forKey: "archiveRoot")
+    tripRoot = preferences.string(forKey: "tripRoot")
+    yearFolders = preferences.object(forKey: "archiveYearFolders") as? Bool ?? true
+    monthNaming =
+      MonthNaming(rawValue: preferences.string(forKey: "archiveMonthNaming") ?? "") ?? .automatic
+    includeGoProPreviews = preferences.bool(forKey: "includeGoProPreviews")
     if let request = CameraLaunch(defaults: preferences).request {
       pendingLaunch = request["name"] ?? "your camera"
     }
@@ -78,6 +85,18 @@ enum History {
   @Published var busy = false
   @Published var fraction = 0.0
   @Published var tree = false
+  @Published private(set) var monthScope: CaptureMonth?
+  @Published private(set) var includeGoProPreviews = false
+  @Published var archiveRoot: String? {
+    didSet { preferences.set(archiveRoot, forKey: "archiveRoot") }
+  }
+  @Published var tripRoot: String? { didSet { preferences.set(tripRoot, forKey: "tripRoot") } }
+  @Published var yearFolders = true {
+    didSet { preferences.set(yearFolders, forKey: "archiveYearFolders") }
+  }
+  @Published var monthNaming = MonthNaming.automatic {
+    didSet { preferences.set(monthNaming.rawValue, forKey: "archiveMonthNaming") }
+  }
   @Published var order = Order.name
   @Published var ascending = true
   @Published var recent = [String]()
@@ -119,6 +138,7 @@ enum History {
     job?.cancel()
     busy = false
     if camera != nil || cameraKey != nil { clearCameraDestination() }
+    monthScope = nil
     camera = nil
     card = nil
     items = []
@@ -147,9 +167,12 @@ enum History {
       job?.cancel()
       self.folder = nil
       restored = false
-      unavailableDestination = cameraKey.flatMap {
-        SavedDestination.read(for: $0, in: preferences)?.path
-      }
+      unavailableDestination =
+        monthScope == nil
+        ? cameraKey.flatMap {
+          SavedDestination.read(for: $0, in: preferences)?.path
+        } : nil
+      monthScope = nil
       reset()
       message = "Destination disconnected. Choose a mounted folder."
     }
@@ -185,8 +208,11 @@ enum History {
   }
   func load(_ device: ICCameraDevice?, _ url: URL?) {
     guard device != nil || url != nil else { return }
-    let refresh = device != nil && camera === device
-    if !refresh && (camera != nil || device != nil || cameraKey != nil) { clearCameraDestination() }
+    let refresh = device.map { camera === $0 } ?? (url != nil && url == card)
+    if !refresh && (camera != nil || device != nil || cameraKey != nil || monthScope != nil) {
+      clearCameraDestination()
+    }
+    if !refresh { monthScope = nil }
     camera = device
     card = url
     source = device?.name ?? url?.lastPathComponent ?? "Camera"
@@ -202,7 +228,8 @@ enum History {
         if let device {
           result = try await PTP(camera: device).load()
         } else if let url {
-          result = (try await Task.detached { try cardFiles(url) }.value, "Card reader")
+          let catalog = try await Task.detached { try cardFiles(url) }.value
+          result = (await withVideoCaptureDates(catalog, under: url), "Card reader")
         } else {
           return
         }
@@ -227,6 +254,7 @@ enum History {
   }
   private func clearCameraDestination() {
     cameraKey = nil
+    monthScope = nil
     folder = nil
     restored = false
     unavailableDestination = nil
@@ -267,39 +295,98 @@ enum History {
   func setTree(_ value: Bool) {
     guard !busy else { return }
     tree = value
-    if let cameraKey, let folder {
+    if monthScope == nil, let cameraKey, let folder {
       SavedDestination(folder: folder, tree: value)?.save(for: cameraKey, in: preferences)
     }
     reset()
   }
 
-  func choose(_ destination: Bool) {
+  var archiveLayout: ArchiveLayout {
+    let root =
+      archiveRoot.map { URL(fileURLWithPath: $0, isDirectory: true) }
+      ?? fm.homeDirectoryForCurrentUser.appendingPathComponent("Desktop", isDirectory: true)
+    return ArchiveLayout(root: root, yearFolders: yearFolders, naming: monthNaming)
+  }
+
+  var importableCatalog: [Media] {
+    all.catalog(preserveFolders: tree).filter { includeGoProPreviews || !$0.isGoProPreview }
+  }
+
+  var otherFileCount: Int {
+    let visible = all.filter { includeGoProPreviews || !$0.isGoProPreview }
+    return max(0, visible.count - importableCatalog.count)
+  }
+
+  var organizationCatalog: [Media] {
+    importableCatalog.filter { ![MediaGroup.metadata, .other].contains($0.group) }
+  }
+
+  var hiddenPreviewCount: Int { includeGoProPreviews ? 0 : all.filter(\.isGoProPreview).count }
+
+  func setIncludeGoProPreviews(_ enabled: Bool) {
+    includeGoProPreviews = enabled
+    preferences.set(enabled, forKey: "includeGoProPreviews")
+    reset()
+  }
+
+  func pickDirectory(prompt: String, startingAt: URL? = nil, allowCreate: Bool = false) -> URL? {
     let panel = NSOpenPanel()
     panel.canChooseDirectories = true
     panel.canChooseFiles = false
-    panel.canCreateDirectories = destination
-    panel.prompt = destination ? "Use Destination" : "Read Folder"
-    guard panel.runModal() == .OK, let url = panel.url?.resolvingSymlinksInPath() else { return }
+    panel.canCreateDirectories = allowCreate
+    panel.prompt = prompt
+    panel.directoryURL = startingAt
+    guard panel.runModal() == .OK else { return nil }
+    return panel.url?.resolvingSymlinksInPath()
+  }
+
+  func chooseTripFolder() -> Bool {
+    let start = tripRoot.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? archiveLayout.root
+    guard let url = pickDirectory(prompt: "Use Trip Folder", startingAt: start, allowCreate: true)
+    else { return false }
+    return setFolder(url)
+  }
+
+  func choose(_ destination: Bool) {
+    guard
+      let url = pickDirectory(
+        prompt: destination ? "Use Destination" : "Read Folder", allowCreate: destination)
+    else { return }
     if destination { setFolder(url) } else { load(nil, url) }
   }
-  func setFolder(_ url: URL) {
-    let firstChoice = folder == nil
+  @discardableResult
+  func setFolder(_ url: URL, month: CaptureMonth? = nil) -> Bool {
+    guard allowsDestination(url) else {
+      message = "Choose a destination separate from the source."
+      return false
+    }
+    let firstChoice = folder == nil && month == nil
     guard let destination = SavedDestination(folder: url, tree: tree) else {
       message = "Destination unavailable. Mount the drive or select another folder."
-      return
+      return false
     }
+    monthScope = month
     folder = url
     restored = false
     unavailableDestination = nil
     recent = [url.path] + recent.filter { $0 != url.path }.prefix(7)
     preferences.set(recent, forKey: "destinations")
-    if let cameraKey { destination.save(for: cameraKey, in: preferences) }
+    if month == nil, let cameraKey { destination.save(for: cameraKey, in: preferences) }
     reset(keepSelection: firstChoice)
+    return true
   }
+
+  private func allowsDestination(_ folder: URL) -> Bool {
+    guard let card else { return true }
+    let source = card.resolvingSymlinksInPath().standardizedFileURL.path.lowercased() + "/"
+    let target = folder.resolvingSymlinksInPath().standardizedFileURL.path.lowercased() + "/"
+    return !source.hasPrefix(target) && !target.hasPrefix(source)
+  }
+
   func reset(keepSelection: Bool = false) {
     if !keepSelection { selected = [] }
     filter = nil
-    items = all.catalog(preserveFolders: tree)
+    items = importableCatalog.filter { monthScope == nil || $0.captureMonth == monthScope }
     if unavailableDestination != nil, folder == nil {
       message = "Mount the drive or choose another folder."
       return
@@ -308,7 +395,11 @@ enum History {
       message =
         all.isEmpty
         ? "No files found. Try another card or folder."
-        : "Enable Preserve folders in destination options to see other files."
+        : hiddenPreviewCount == all.count
+          ? "GoPro preview files are hidden."
+          : monthScope != nil
+            ? "No files for this month. Choose another month or a trip folder."
+            : "Enable Preserve folders in destination options to see other files."
       return
     }
     guard let folder else {
@@ -316,13 +407,9 @@ enum History {
       return
     }
 
-    if let card {
-      let a = card.standardizedFileURL.path.lowercased() + "/"
-      let b = folder.standardizedFileURL.path.lowercased() + "/"
-      if a.hasPrefix(b) || b.hasPrefix(a) {
-        message = "Choose a destination separate from the source"
-        return
-      }
+    guard allowsDestination(folder) else {
+      message = "Choose a destination separate from the source."
+      return
     }
     let token = begin("Checking \(folder.path)…")
     let snapshot = items

@@ -21,11 +21,13 @@ struct Media: Identifiable {
   let id = UUID()
   let path: [String]
   let size: Int64
-  let date: Date?
+  var date: Date?
   let read: Reader
   var preview: () async -> Data? = { nil }
   var sourceIdentity: () -> String? = { nil }
   var priorCheck: PriorCheck?
+  var modified: Date?
+  var brand = CameraBrand.other
   var status = Status.unchecked
   var detail = ""
   var name: String { path.last ?? "" }

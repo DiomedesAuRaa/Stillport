@@ -19,6 +19,16 @@ Requires macOS 14 or later. The ZIP contains a self-contained app for Apple Sili
 
 Stillport remembers each recognized USB camera's last destination and scans it when the camera reconnects. To have macOS open Stillport on connection, select the connected camera in Image Capture and choose Stillport under **Connecting this camera opens**. [Image Capture User Guide](https://support.apple.com/guide/image-capture/welcome/mac)
 
+## Organize by month or trip
+
+Choose **Set Up Import Folders** on the welcome screen or open **Month or Trip → Folder Settings** after loading a source. The default root is Desktop, so October 2026 looks for existing folders such as `Desktop/2026/october`. Choose an archive root or a specific year, pick a month naming style, and optionally set a separate starting folder for trips.
+
+Use a suggested month to review and import those files only. For mixed dates, choose each month in turn. The app uses embedded capture dates where available and source creation dates otherwise. Files without either date can be imported by choosing a folder manually. **Choose Trip Folder** opens the folder picker for an entire trip across dates.
+
+Sort in the toolbar by filename, capture or creation date, modification date, file size, or type. Use **Canon**, **GoPro**, or **Other / Unknown** to filter. For files from a card or folder, identification uses available photo metadata and recognizable names.
+
+GoPro LRV previews and recognizable GoPro THM sidecars are hidden by default. Use the hidden previews link or the destination menu to include them. Original video and audio files stay visible. [GoPro Labs documentation](https://github.com/gopro/labs/blob/master/docs/control/extensions/README.md)
+
 ## What verification means
 
 | Status | Meaning |
