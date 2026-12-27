@@ -34,7 +34,11 @@ codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 
 if [[ ${1:-} == --release ]]; then
-  lipo "$app/Contents/MacOS/Stillport" -verify_arch arm64 x86_64
+  architectures=$(lipo -archs "$app/Contents/MacOS/Stillport")
+  if [[ " $architectures " != *" arm64 "* || " $architectures " != *" x86_64 "* ]]; then
+    print -u2 "The release requires both arm64 and x86_64 binaries."
+    exit 1
+  fi
   version=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
   archive="Stillport-$version-macOS-universal.zip"
   (
