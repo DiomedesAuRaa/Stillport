@@ -68,7 +68,7 @@ private final class Reply: @unchecked Sendable {
     current?.resume(with: result)
   }
 }
-private func timedRead(_ start: (@escaping (Result<Data, Error>) -> Void) -> Void) async throws
+func timedRead(_ start: (@escaping (Result<Data, Error>) -> Void) -> Void) async throws
   -> Data
 {
   try Task.checkCancellation()
@@ -204,25 +204,27 @@ extension PTP {
       let identity = cameraIdentity(
         file.creationDate ?? file.modificationDate,
         modified: String(file.modificationDate?.timeIntervalSince1970 ?? 0))
-      return Media(
-        path: path, size: file.fileSize == UInt32.max ? 0 : file.fileSize,
-        date: file.creationDate,
-        read: { offset, length in
-          try await timedRead { finish in
-            file.requestReadData(atOffset: offset, length: Int64(length)) { data, error in
-              if let data, error == nil {
-                finish(.success(data))
-              } else {
-                finish(.failure(error ?? Problem("No camera data")))
-              }
+      let read: Reader = { offset, length in
+        try await timedRead { finish in
+          file.requestReadData(atOffset: offset, length: Int64(length)) { data, error in
+            if let data, error == nil {
+              finish(.success(data))
+            } else {
+              finish(.failure(error ?? Problem("No camera data")))
             }
           }
-        },
+        }
+      }
+      var item = Media(
+        path: path, size: file.fileSize == UInt32.max ? 0 : file.fileSize,
+        date: file.creationDate, read: read,
         preview: {
           await withCheckedContinuation { c in
             file.requestThumbnailData(options: nil) { data, _ in c.resume(returning: data) }
           }
         }, sourceIdentity: { identity }, modified: file.modificationDate, brand: brand)
+      item.removeSource = SourceRemoval.camera(camera, file: file, read: read)
+      return item
     }
   }
 }
@@ -255,6 +257,9 @@ extension PTP {
                 preview: item.preview, sourceIdentity: other.sourceIdentity,
                 modified: item.modified ?? other.modified, brand: item.brand)
             }
+          }
+          if raw[i].size == other.size && Array(item.path.suffix(other.path.count)) == other.path {
+            raw[i].removeSource = other.removeSource
           }
         }
       }

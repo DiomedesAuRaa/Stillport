@@ -387,10 +387,6 @@ enum History {
     if !keepSelection { selected = [] }
     filter = nil
     items = importableCatalog.filter { monthScope == nil || $0.captureMonth == monthScope }
-    if unavailableDestination != nil, folder == nil {
-      message = "Mount the drive or choose another folder."
-      return
-    }
     if items.isEmpty {
       message =
         all.isEmpty
@@ -402,28 +398,34 @@ enum History {
             : "Enable Preserve folders in destination options to see other files."
       return
     }
-    guard let folder else {
-      message = "Choose a destination folder"
-      return
-    }
-
-    guard allowsDestination(folder) else {
+    let folder = self.folder
+    if let folder, !allowsDestination(folder) {
       message = "Choose a destination separate from the source."
       return
     }
-    let token = begin("Checking \(folder.path)…")
+    let finishedMessage =
+      folder != nil
+      ? "Folder checked"
+      : unavailableDestination != nil
+        ? "Mount the drive or choose another folder."
+        : "Choose a destination folder"
+    let token = begin(folder.map { "Checking \($0.path)…" } ?? "Looking up verified copies…")
     let snapshot = items
     let memory = self.memory
     let preserve = tree
     job = Task {
       do {
         let scanned = try await Task.detached {
-          guard try folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
+          if let folder, try folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory != true {
             throw Problem("Destination unavailable")
           }
           var results = snapshot
           var paths = [String: [Int]]()
           for i in results.indices {
+            if let memory {
+              results[i].knownCopies = (try? memory.copies(of: results[i])) ?? []
+            }
+            guard let folder else { continue }
             do {
               let target = try results[i].target(folder, tree: preserve)
               results[i].status = try classify(results[i], target)
@@ -433,6 +435,10 @@ enum History {
               {
                 results[i].status = .duplicate
                 results[i].priorCheck = saved
+                if !results[i].knownCopies.contains(where: { $0.url.path == target.path }) {
+                  results[i].knownCopies.append(KnownCopy(url: target, check: saved))
+                  try? memory.locate(results[i], at: target)
+                }
                 results[i].detail =
                   "Verified " + saved.date.formatted() + " • SHA-256 " + saved.digest
               }
@@ -455,10 +461,45 @@ enum History {
         try Task.checkCancellation()
         guard generation == token else { return }
         items = scanned
-        finish(token, "Folder checked")
+        finish(token, finishedMessage)
       } catch { finish(token, error.localizedDescription) }
     }
   }
+  func removeVerified(_ requested: Set<UUID>) {
+    guard !busy else { return }
+    let candidates = items.filter {
+      requested.contains($0.id) && selected.contains($0.id) && $0.removeSource != nil
+        && !$0.knownCopies.isEmpty
+    }
+    guard !candidates.isEmpty else { return }
+    let token = begin("Checking copies before removing originals…")
+    job = Task {
+      var removed = Set<UUID>()
+      var problem: String?
+      for item in candidates {
+        guard generation == token, !Task.isCancelled else { break }
+        guard let operation = item.removeSource, let copy = item.knownCopies.first else { continue }
+        message = "Checking both copies of \(item.name)…"
+        do {
+          try await operation.perform(for: item, matching: copy)
+          removed.insert(item.id)
+          record("Removed source original • \(item.name) • verified copy at \(copy.url.path)")
+        } catch {
+          problem = "\(item.name): \(error.localizedDescription)"
+          record("Source removal stopped • \(problem ?? "")")
+          break
+        }
+      }
+      guard generation == token else { return }
+      all.removeAll { removed.contains($0.id) }
+      items.removeAll { removed.contains($0.id) }
+      selected.subtract(removed)
+      finish(
+        token,
+        "\(removed.count) source files removed." + (problem.map { " Stopped at " + $0 } ?? ""))
+    }
+  }
+
   func run(_ batch: [Media], verifyOnly: Bool = false) {
     guard let folder, !busy, !batch.isEmpty else { return }
     let token = begin("Preparing \(batch.count) files")
@@ -505,6 +546,13 @@ enum History {
           record("\(result.0.rawValue) • \(target.path) • \(result.1)")
           guard generation == token else { return }
           items[i].priorCheck = nil
+          items[i].knownCopies = (try? memory?.copies(of: item)) ?? []
+          if result.0 == .duplicate || result.0 == .imported,
+            !items[i].knownCopies.contains(where: { $0.url.path == target.path })
+          {
+            items[i].knownCopies.append(
+              KnownCopy(url: target, check: PriorCheck(date: Date(), digest: result.1)))
+          }
           items[i].status = result.0
           items[i].detail = result.1
           if result.0 == .imported {

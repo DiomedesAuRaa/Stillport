@@ -53,6 +53,7 @@ extension TransferTests {
       ("destination race", t.testRace), ("integrity", t.testCorruption),
       ("unsafe paths", t.testTraversal),
       ("folder switch", t.testFolderSwitch),
+      ("known copies and verified removal gate", t.testKnownCopiesAndRemoval),
       ("month folders, camera filters and GoPro previews", t.testOrganizedImports),
       ("one-time device launch setting", t.testCameraLaunch),
       ("per-camera destination, reconnect and offline retry", t.testCameraDestinations),

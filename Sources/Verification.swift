@@ -38,13 +38,18 @@ struct VerificationKey: Equatable {
   }
 }
 
+struct KnownCopy {
+  let url: URL
+  let check: PriorCheck
+}
+
 struct PriorCheck {
   let date: Date
   let digest: String
 }
 
 // A single, serialized SQLite connection shared by background scans and transfers.
-// Only fixed-size hashes and timestamps are persisted. No raw paths, media or device IDs.
+// Destination paths are stored locally with hashes and timestamps. No media or raw device IDs.
 final class VerificationStore: @unchecked Sendable {
   private var db: OpaquePointer?
   private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
@@ -65,6 +70,16 @@ final class VerificationStore: @unchecked Sendable {
       CREATE TABLE IF NOT EXISTS checks (
         id BLOB PRIMARY KEY, digest BLOB NOT NULL, verified REAL NOT NULL
       ) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS locations (
+        source BLOB NOT NULL, path TEXT NOT NULL, seen REAL NOT NULL,
+        PRIMARY KEY(source,path)
+      ) WITHOUT ROWID;
+      CREATE TRIGGER IF NOT EXISTS retire_locations AFTER INSERT ON locations
+      WHEN (SELECT count(*) FROM locations) > 4096
+      BEGIN
+        DELETE FROM locations WHERE (source,path) IN
+          (SELECT source,path FROM locations ORDER BY seen LIMIT 256);
+      END;
       CREATE TRIGGER IF NOT EXISTS retire AFTER INSERT ON checks
       WHEN (SELECT count(*) FROM checks) > \(maximum)
       BEGIN
@@ -79,12 +94,12 @@ final class VerificationStore: @unchecked Sendable {
       throw Problem("Verification database unavailable")
     }
   }
-  private func statement(_ sql: String, key: VerificationKey) throws -> OpaquePointer {
+  private func statement(_ sql: String, key: Data) throws -> OpaquePointer {
     var s: OpaquePointer?
     guard sqlite3_prepare_v2(db, sql, -1, &s, nil) == SQLITE_OK, let s else {
       throw Problem("Cannot prepare verification lookup")
     }
-    let rc = key.bytes.withUnsafeBytes {
+    let rc = key.withUnsafeBytes {
       sqlite3_bind_blob(s, 1, $0.baseAddress, Int32($0.count), Self.transient)
     }
     guard rc == SQLITE_OK else {
@@ -93,8 +108,41 @@ final class VerificationStore: @unchecked Sendable {
     }
     return s
   }
+  private func sourceKey(_ item: Media) -> Data? {
+    guard let source = item.sourceIdentity(), !source.isEmpty else { return nil }
+    let fields = [source, item.path.joined(separator: "/"), String(item.size)]
+    return Data(SHA256.hash(data: Data(fields.joined(separator: "\0").utf8)))
+  }
+
+  func locate(_ item: Media, at target: URL) throws {
+    guard let source = sourceKey(item), target.path.utf8.count <= 1024 else { return }
+    let statement = try statement("INSERT OR REPLACE INTO locations VALUES(?,?,?)", key: source)
+    defer { sqlite3_finalize(statement) }
+    guard sqlite3_bind_text(statement, 2, target.path, -1, Self.transient) == SQLITE_OK,
+      sqlite3_bind_double(statement, 3, Date().timeIntervalSince1970) == SQLITE_OK,
+      sqlite3_step(statement) == SQLITE_DONE
+    else { throw Problem("Could not save import location") }
+  }
+
+  func copies(of item: Media) throws -> [KnownCopy] {
+    guard let source = sourceKey(item) else { return [] }
+    let statement = try statement(
+      "SELECT path FROM locations WHERE source=? ORDER BY seen DESC", key: source)
+    defer { sqlite3_finalize(statement) }
+    var copies: [KnownCopy] = []
+    while sqlite3_step(statement) == SQLITE_ROW {
+      guard let path = sqlite3_column_text(statement, 0) else { continue }
+      let url = URL(fileURLWithPath: String(cString: path))
+      guard let key = VerificationKey(item, target: url), let check = try lookup(key) else {
+        continue
+      }
+      copies.append(KnownCopy(url: url, check: check))
+    }
+    return copies
+  }
+
   func lookup(_ key: VerificationKey) throws -> PriorCheck? {
-    let s = try statement("SELECT digest,verified FROM checks WHERE id=?", key: key)
+    let s = try statement("SELECT digest,verified FROM checks WHERE id=?", key: key.bytes)
     defer { sqlite3_finalize(s) }
     let result = sqlite3_step(s)
     if result == SQLITE_DONE { return nil }
@@ -110,7 +158,7 @@ final class VerificationStore: @unchecked Sendable {
     let hash = stride(from: 0, to: 64, by: 2).compactMap {
       UInt8(String(decoding: hex[$0...$0 + 1], as: UTF8.self), radix: 16)
     }
-    let s = try statement("INSERT OR REPLACE INTO checks VALUES(?,?,?)", key: key)
+    let s = try statement("INSERT OR REPLACE INTO checks VALUES(?,?,?)", key: key.bytes)
     defer { sqlite3_finalize(s) }
     let rc = hash.withUnsafeBytes {
       sqlite3_bind_blob(s, 2, $0.baseAddress, Int32($0.count), Self.transient)
@@ -121,7 +169,7 @@ final class VerificationStore: @unchecked Sendable {
     else { throw Problem("Could not save verification") }
   }
   func forget(_ key: VerificationKey) throws {
-    let s = try statement("DELETE FROM checks WHERE id=?", key: key)
+    let s = try statement("DELETE FROM checks WHERE id=?", key: key.bytes)
     defer { sqlite3_finalize(s) }
     guard sqlite3_step(s) == SQLITE_DONE else {
       throw Problem("Cannot invalidate saved verification")

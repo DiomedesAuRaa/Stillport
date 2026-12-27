@@ -30,6 +30,12 @@ func cardFiles(_ base: URL) throws -> [Media] {
   let dateParser = DateFormatter()
   dateParser.locale = Locale(identifier: "en_US_POSIX")
   dateParser.dateFormat = "yyyy:MM:dd HH:mm:ss"
+  let volume = try? base.resourceValues(forKeys: [
+    .volumeIsLocalKey, .volumeIsInternalKey, .volumeIsRemovableKey, .volumeIsEjectableKey,
+  ])
+  let removable =
+    volume?.volumeIsLocal == true && volume?.volumeIsInternal == false
+    && (volume?.volumeIsRemovable == true || volume?.volumeIsEjectable == true)
   var files = [Media]()
   for case let url as URL in entries {
     try Task.checkCancellation()
@@ -53,31 +59,32 @@ func cardFiles(_ base: URL) throws -> [Media] {
       captured = (exif?[kCGImagePropertyExifDateTimeOriginal] as? String).flatMap(
         dateParser.date(from:))
     }
-    files.append(
-      Media(
-        path: path, size: Int64(size), date: captured ?? info.creationDate,
-        read: { offset, length in
-          let current = try URL(fileURLWithPath: url.path).resourceValues(forKeys: keys)
-          guard current.fileSize == size,
-            current.contentModificationDate == info.contentModificationDate,
-            current.isSymbolicLink == false
-          else { throw Problem("Card file changed") }
-          let file = try FileHandle(forReadingFrom: url)
-          defer { try? file.close() }
-          try file.seek(toOffset: UInt64(offset))
-          return try file.read(upToCount: length) ?? Data()
-        },
-        preview: {
-          let request = QLThumbnailGenerator.Request(
-            fileAt: url, size: CGSize(width: 260, height: 180), scale: 1,
-            representationTypes: .thumbnail)
-          return try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request)
-            .nsImage.tiffRepresentation
-        },
-        sourceIdentity: {
-          guard let stamp = FileStamp(url, size: Int64(size)) else { return nil }
-          return "file|" + url.standardizedFileURL.path + "|" + stamp.identifier(url)
-        }, modified: info.contentModificationDate, brand: brand))
+    var item = Media(
+      path: path, size: Int64(size), date: captured ?? info.creationDate,
+      read: { offset, length in
+        let current = try URL(fileURLWithPath: url.path).resourceValues(forKeys: keys)
+        guard current.fileSize == size,
+          current.contentModificationDate == info.contentModificationDate,
+          current.isSymbolicLink == false
+        else { throw Problem("Card file changed") }
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        try file.seek(toOffset: UInt64(offset))
+        return try file.read(upToCount: length) ?? Data()
+      },
+      preview: {
+        let request = QLThumbnailGenerator.Request(
+          fileAt: url, size: CGSize(width: 260, height: 180), scale: 1,
+          representationTypes: .thumbnail)
+        return try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request)
+          .nsImage.tiffRepresentation
+      },
+      sourceIdentity: {
+        guard let stamp = FileStamp(url, size: Int64(size)) else { return nil }
+        return "file|" + url.standardizedFileURL.path + "|" + stamp.identifier(url)
+      }, modified: info.contentModificationDate, brand: brand)
+    if removable { item.removeSource = SourceRemoval.card(url, size: item.size, read: item.read) }
+    files.append(item)
   }
   if let failure { throw failure }
   return files

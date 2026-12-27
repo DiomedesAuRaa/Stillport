@@ -86,6 +86,8 @@ struct Dashboard: View {
   @LocalState private var brand: CameraBrand?
   @LocalState private var showFolderGuide = false
   @LocalState private var openFolderSettings = false
+  @LocalState private var importedOnly = false
+  @LocalState private var showRemoval = false
   @LocalState var group: MediaGroup?
   @LocalState var anchor: UUID?
   var hasSource: Bool { lib.card != nil || lib.camera != nil || !lib.items.isEmpty }
@@ -93,7 +95,8 @@ struct Dashboard: View {
 
   var body: some View {
     let review = Review(
-      lib.items, filter: lib.filter, group: group, search: search, selection: lib.selected,
+      importedOnly ? lib.items.filter { !$0.knownCopies.isEmpty } : lib.items, filter: lib.filter,
+      group: group, search: search, selection: lib.selected,
       brand: brand)
     HStack(spacing: 0) {
       if hasSource || !lib.cameras.isEmpty || !lib.volumes.isEmpty {
@@ -140,7 +143,7 @@ struct Dashboard: View {
           welcome
         }
         if lib.busy || (lib.folder != nil && !lib.items.isEmpty) || !lib.selected.isEmpty
-          || !lib.logError.isEmpty
+          || !lib.logError.isEmpty || lib.message.contains("source files removed")
         {
           Divider()
           footer(review)
@@ -151,6 +154,8 @@ struct Dashboard: View {
     .sheet(isPresented: $showFolderGuide) {
       FolderGuide(configure: openFolderSettings).environmentObject(lib)
     }
+    .sheet(isPresented: $showRemoval) { removalReview(review) }
+    .onChange(of: importedOnly) { clearSelection() }
     .onChange(of: brand) { clearSelection() }
     .onChange(of: lib.monthScope) { clearFilters() }
     .onChange(of: lib.source) { clearFilters() }
@@ -166,6 +171,7 @@ struct Dashboard: View {
   }
   func clearFilters() {
     brand = nil
+    importedOnly = false
     clearSidebarFilters()
   }
   func clearSidebarFilters() {
@@ -210,8 +216,19 @@ struct Dashboard: View {
         let counts = Dictionary(grouping: cameraItems, by: \.status)
         sideRow(
           "All files", icon: "square.stack", count: cameraItems.count, tint: .primary,
-          on: lib.filter == nil && group == nil && search.isEmpty
-        ) { clearSidebarFilters() }
+          on: !importedOnly && lib.filter == nil && group == nil && search.isEmpty
+        ) {
+          importedOnly = false
+          clearSidebarFilters()
+        }
+        sideRow(
+          "Imported Anywhere", icon: "externaldrive.badge.checkmark",
+          count: cameraItems.filter { !$0.knownCopies.isEmpty }.count,
+          tint: .green, on: importedOnly
+        ) {
+          clearSidebarFilters()
+          importedOnly = true
+        }
         if checked {
           ForEach([Status.fresh, .probable, .duplicate, .imported, .conflict, .failed], id: \.self)
           { state in
@@ -298,67 +315,78 @@ struct Dashboard: View {
   var destination: some View {
     HStack(spacing: 12) {
       Image(systemName: "folder.fill").font(.system(size: 30)).foregroundStyle(Color.accentColor)
-      VStack(alignment: .leading, spacing: 3) {
-        Text(
-          (lib.restored ? "Last destination for this camera" : "Import to")
-            + (lib.monthScope.map { " · " + $0.title + " only" } ?? "")
-            + (lib.tree ? " · Preserve folders" : "")
-        ).foregroundStyle(.secondary)
-          .font(.caption.weight(.medium))
-        Text(
-          lib.folder?.lastPathComponent
-            ?? (lib.unavailableDestination == nil
-              ? "Choose a destination" : "Last destination unavailable")
-        )
+      destinationDetails
+      destinationButtons
+      destinationMenu
+    }.disabled(lib.busy).padding(.horizontal, 20).padding(.vertical, 15)
+  }
+
+  var destinationDetails: some View {
+    let base = lib.restored ? "Last destination for this camera" : "Import to"
+    let scope = lib.monthScope.map { " · " + $0.title + " only" } ?? ""
+    let layout = lib.tree ? " · Preserve folders" : ""
+    let caption = base + scope + layout
+    let fallback =
+      lib.unavailableDestination == nil ? "Choose a destination" : "Last destination unavailable"
+    let name = lib.folder?.lastPathComponent ?? fallback
+    return VStack(alignment: .leading, spacing: 3) {
+      Text(caption).foregroundStyle(.secondary)
+        .font(.caption.weight(.medium))
+      Text(name)
         .font(.title2.bold()).lineLimit(1).truncationMode(.middle)
-        if let missing = lib.unavailableDestination {
-          Text(missing).font(.callout).foregroundStyle(.orange).lineLimit(1).truncationMode(.middle)
-            .help(missing)
-        }
-        if let folder = lib.folder {
-          Text(folder.path).lineLimit(1).truncationMode(.middle).font(.callout).foregroundStyle(
-            .secondary
-          ).help(folder.path).textSelection(.enabled)
-        }
-      }.frame(maxWidth: .infinity, alignment: .leading)
-      Button("Month or Trip…") {
-        openFolderSettings = false
-        showFolderGuide = true
+      if let missing = lib.unavailableDestination {
+        Text(missing).font(.callout).foregroundStyle(.orange).lineLimit(1).truncationMode(.middle)
+          .help(missing)
       }
-      if lib.folder == nil {
-        if lib.unavailableDestination != nil { Button("Retry") { lib.retryDestination() } }
-        Button("Choose Folder…") { lib.choose(true) }.buttonStyle(.borderedProminent)
-      } else {
-        Button("Change…") { lib.choose(true) }.help("Choose a different destination")
-        Button {
-          lib.reset()
-        } label: {
-          Image(systemName: "arrow.clockwise")
-        }.help("Rescan this destination")
+      if let folder = lib.folder {
+        Text(folder.path).lineLimit(1).truncationMode(.middle).font(.callout).foregroundStyle(
+          .secondary
+        ).help(folder.path).textSelection(.enabled)
       }
-      Menu {
-        if let folder = lib.folder {
-          Button("Show Destination in Finder") { NSWorkspace.shared.open(folder) }
-        }
-        if !lib.recent.isEmpty {
-          Menu("Recent Destinations") {
-            ForEach(lib.recent, id: \.self) { path in
-              Button(path) { lib.setFolder(URL(fileURLWithPath: path).resolvingSymlinksInPath()) }
-            }
+    }.frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  @ViewBuilder var destinationButtons: some View {
+    Button("Month or Trip…") {
+      openFolderSettings = false
+      showFolderGuide = true
+    }
+    if lib.folder == nil {
+      if lib.unavailableDestination != nil { Button("Retry") { lib.retryDestination() } }
+      Button("Choose Folder…") { lib.choose(true) }.buttonStyle(.borderedProminent)
+    } else {
+      Button("Change…") { lib.choose(true) }.help("Choose a different destination")
+      Button {
+        lib.reset()
+      } label: {
+        Image(systemName: "arrow.clockwise")
+      }.help("Rescan this destination")
+    }
+  }
+
+  var destinationMenu: some View {
+    Menu {
+      if let folder = lib.folder {
+        Button("Show Destination in Finder") { NSWorkspace.shared.open(folder) }
+      }
+      if !lib.recent.isEmpty {
+        Menu("Recent Destinations") {
+          ForEach(lib.recent, id: \.self) { path in
+            Button(path) { lib.setFolder(URL(fileURLWithPath: path).resolvingSymlinksInPath()) }
           }
         }
-        Divider()
-        Toggle(
-          "Show GoPro preview files",
-          isOn: Binding(
-            get: { lib.includeGoProPreviews }, set: { lib.setIncludeGoProPreviews($0) }))
-        Toggle(
-          "Preserve folders and include sidecars",
-          isOn: Binding(get: { lib.tree }, set: { lib.setTree($0) }))
-      } label: {
-        Image(systemName: "ellipsis.circle")
-      }.menuStyle(.borderlessButton).fixedSize().help("Destination options")
-    }.disabled(lib.busy).padding(.horizontal, 20).padding(.vertical, 15)
+      }
+      Divider()
+      Toggle(
+        "Show GoPro preview files",
+        isOn: Binding(
+          get: { lib.includeGoProPreviews }, set: { lib.setIncludeGoProPreviews($0) }))
+      Toggle(
+        "Preserve folders and include sidecars",
+        isOn: Binding(get: { lib.tree }, set: { lib.setTree($0) }))
+    } label: {
+      Image(systemName: "ellipsis.circle")
+    }.menuStyle(.borderlessButton).fixedSize().help("Destination options")
   }
 
   var welcome: some View {
@@ -529,6 +557,15 @@ struct Dashboard: View {
         if !grid && [.failed, .conflict].contains(item.status) {
           Text(item.detail.isEmpty ? "A different file uses this name." : item.detail)
             .font(.caption).foregroundStyle(.red).lineLimit(2)
+        } else if let copy = item.knownCopies.first, item.status != .imported,
+          item.status != .duplicate
+        {
+          Label(
+            "Verified in " + copy.url.deletingLastPathComponent().lastPathComponent,
+            systemImage: "externaldrive.badge.checkmark"
+          )
+          .font(.caption).foregroundStyle(.green).lineLimit(1)
+          .help(copy.url.path)
         } else if lib.tree && item.path.count > 1 {
           Text(item.path.dropLast().joined(separator: "/")).font(.caption).foregroundStyle(
             .secondary
@@ -564,6 +601,11 @@ struct Dashboard: View {
       )
       .contextMenu {
         Text(item.formatHelp)
+        ForEach(item.knownCopies, id: \.url) { copy in
+          Button("Show Copy in " + copy.url.deletingLastPathComponent().lastPathComponent) {
+            NSWorkspace.shared.activateFileViewerSelecting([copy.url])
+          }
+        }
         if let full {
           Text(full)
           Button("Copy Destination Path") {
@@ -580,6 +622,47 @@ struct Dashboard: View {
           }
         }
       }
+  }
+
+  func removalReview(_ review: Review) -> some View {
+    let selection = review.rows.filter { lib.selected.contains($0.id) }
+    let candidates = selection.filter { $0.removeSource != nil && !$0.knownCopies.isEmpty }
+    return VStack(alignment: .leading, spacing: 14) {
+      Text("Review Source Removal").font(.title2.bold())
+      Text(
+        lib.camera != nil
+          ? "This permanently deletes the listed originals from the camera after a fresh checksum comparison."
+          : "This moves the listed originals to Trash after a fresh checksum comparison.")
+      if candidates.count < selection.count {
+        Text(
+          "\(selection.count - candidates.count) selected files will be kept. They have no reachable verified copy or their source does not support removal."
+        )
+        .foregroundStyle(.secondary)
+      }
+      ScrollView {
+        VStack(alignment: .leading, spacing: 10) {
+          ForEach(candidates) { item in
+            VStack(alignment: .leading) {
+              Text(item.name).fontWeight(.medium)
+              Text(item.knownCopies.first?.url.path ?? "").font(.caption)
+                .foregroundStyle(.secondary).textSelection(.enabled)
+            }
+          }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+      }.frame(height: 160)
+      HStack {
+        Spacer()
+        Button("Cancel") { showRemoval = false }.keyboardShortcut(.cancelAction)
+        Button(
+          lib.camera != nil
+            ? "Delete \(candidates.count) from Camera" : "Move \(candidates.count) to Trash",
+          role: .destructive
+        ) {
+          showRemoval = false
+          lib.removeVerified(Set(candidates.map(\.id)))
+        }.disabled(candidates.isEmpty || lib.busy)
+      }
+    }.padding(22).frame(width: 570)
   }
 
   func footer(_ r: Review) -> some View {
@@ -604,7 +687,9 @@ struct Dashboard: View {
         }
       } else {
         if !lib.logError.isEmpty { Text(lib.logError).foregroundStyle(.red) }
-        if checked && lib.message != "Folder checked" {
+        if (checked || lib.message.contains("source files removed"))
+          && lib.message != "Folder checked"
+        {
           Text(lib.message).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
         }
         HStack {
@@ -631,6 +716,13 @@ struct Dashboard: View {
             }
           }
           Spacer()
+          if hasSelection
+            && r.rows.contains(where: {
+              lib.selected.contains($0.id) && $0.removeSource != nil && !$0.knownCopies.isEmpty
+            })
+          {
+            Button("Review Source Removal…") { showRemoval = true }
+          }
           if checked {
             if !hasSelection && !r.probable.isEmpty {
               Button("Verify Matches (\(r.probable.count))") {

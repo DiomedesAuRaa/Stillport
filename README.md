@@ -40,9 +40,15 @@ GoPro LRV previews and recognizable GoPro THM sidecars are hidden by default. Us
 | Imported | Stillport copied the file and verified the written bytes. |
 | Conflict | The file contents, size, type, or planned destination conflict. |
 
-Stillport copies originals in bounded chunks. It verifies temporary output before publishing it and uses an exclusive rename to protect existing files. Camera operations are read-only for media. Imports require an explicit action. After an interruption, retry the unfinished file from the beginning.
+Stillport copies originals in bounded chunks. It verifies temporary output before publishing it and uses an exclusive rename to protect existing files. Import operations read camera media. Imports and source removal require separate explicit actions. After an interruption, retry the unfinished file from the beginning.
 
-Previously verified results rely on metadata to detect changes. If you want a fresh byte comparison, choose **Verify Again** or **Recheck Saved Matches**. The app stores verification records locally in a database capped at 4 MiB. It also keeps destination preferences and an import log on the Mac. The log can contain filenames and paths. Redact these before sharing diagnostics. Stillport runs offline.
+Previously verified results rely on metadata to detect changes. If you want a fresh byte comparison, choose **Verify Again** or **Recheck Saved Matches**. The app stores verification records and known copy paths locally in a database capped at 4 MiB. It also keeps destination preferences and an import log on the Mac. The log can contain filenames and paths. Redact these before sharing diagnostics. Stillport runs offline.
+
+## Find verified copies and remove originals
+
+Choose **Imported Anywhere** to see files with a verified copy Stillport can still find. Right-click a file to reveal a saved copy in Finder. Stillport looks up its local records and validates their file metadata. It does not search the entire Mac. Older verification records gain a location when you rescan their destination or verify them again. Copies moved by another app need a new verification.
+
+Select files and choose **Review Source Removal** to see the exact originals and saved paths. When you confirm, Stillport rereads the original and the saved copy, checks that both match the stored SHA-256, and stops at the first failure. Supported USB cameras delete their originals permanently. Supported mounted removable media use the Mac’s Trash. Arbitrary source folders cannot be deleted through Stillport. Camera deletion depends on the camera and has not been validated on physical hardware.
 
 ## Compatibility
 

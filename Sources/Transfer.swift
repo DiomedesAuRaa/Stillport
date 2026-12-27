@@ -26,6 +26,8 @@ struct Media: Identifiable {
   var preview: () async -> Data? = { nil }
   var sourceIdentity: () -> String? = { nil }
   var priorCheck: PriorCheck?
+  var knownCopies = [KnownCopy]()
+  var removeSource: SourceRemoval?
   var modified: Date?
   var brand = CameraBrand.other
   var status = Status.unchecked
@@ -125,7 +127,10 @@ struct Transfer {
         let key = VerificationKey(item, target: url),
         previous == nil || previous == key
       else { return }
-      do { try memory.save(key, digest: hash) } catch {
+      do {
+        try memory.save(key, digest: hash)
+        try memory.locate(item, at: url)
+      } catch {
         log("Verification history • \(error.localizedDescription)")
       }
     }
