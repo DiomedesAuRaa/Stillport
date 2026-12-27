@@ -14,8 +14,9 @@ if [[ ${1:-} == --release ]]; then
   binaries=()
   for arch in arm64 x86_64; do
     triple="$arch-apple-macosx14.0"
-    swift build -c release --triple "$triple"
-    bin_dir=$(swift build -c release --triple "$triple" --show-bin-path)
+    scratch=".build/release-$arch"
+    swift build -c release --triple "$triple" --scratch-path "$scratch"
+    bin_dir=$(swift build -c release --triple "$triple" --scratch-path "$scratch" --show-bin-path)
     binaries+=("$bin_dir/Stillport")
   done
   lipo -create "${binaries[@]}" -output "$app/Contents/MacOS/Stillport"
@@ -25,8 +26,8 @@ else
   cp "$bin_dir/Stillport" "$app/Contents/MacOS/"
 fi
 
-cp Info.plist LICENSE "$app/Contents/Resources/"
-mv "$app/Contents/Resources/Info.plist" "$app/Contents/Info.plist"
+cp Info.plist "$app/Contents/"
+cp LICENSE "$app/Contents/Resources/"
 swift Diagnostics/Icon.swift
 iconutil -c icns .build/Stillport.iconset -o "$app/Contents/Resources/Stillport.icns"
 codesign --force --sign - "$app"
