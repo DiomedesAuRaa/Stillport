@@ -1,18 +1,85 @@
-name: macOS build and tests
+name: macOS build and release
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
   contents: read
 
 jobs:
-  test:
+  build:
     runs-on: macos-15
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.package.outputs.version }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
       - run: ./test.sh
-      - run: ./package.sh --release
+      - name: Package universal app
+        id: package
+        env:
+          STILLPORT_RELEASE_BUILD: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          ./package.sh --release
+          version=$(plutil -extract CFBundleShortVersionString raw Info.plist)
+          echo "version=$version-build.$STILLPORT_RELEASE_BUILD" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: github.event_name == 'push'
+        with:
+          name: stillport-release
+          path: |
+            dist/*.zip
+            dist/*.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: stillport-release
+          path: release
+      - name: Publish ZIP and checksum
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          archive="Stillport-$VERSION-macOS-universal.zip"
+          sha256sum -c "$archive.sha256"
+
+          latest=false
+          if [[ "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]; then
+            latest=true
+          fi
+
+          if draft=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [[ "$draft" == true ]]; then
+              gh release upload "$tag" "$archive" "$archive.sha256" --clobber
+              gh release edit "$tag" --draft=false --latest="$latest"
+            fi
+            exit 0
+          fi
+
+          printf '%s\n\n%s\n\n%s\n' \
+            'Download the ZIP, unzip it, and move Stillport.app to Applications. Requires macOS 14 or later on Apple Silicon or Intel. Python, FFmpeg, and Homebrew are unnecessary.' \
+            'The app is ad hoc signed and has not been notarized by Apple. See the README for first-launch instructions.' \
+            "Source commit: $GITHUB_SHA" > release-notes.md
+          gh release create "$tag" "$archive" "$archive.sha256" \
+            --target "$GITHUB_SHA" --title "Stillport $VERSION" --notes-file release-notes.md \
+            --latest="$latest"

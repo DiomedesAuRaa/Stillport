@@ -7,6 +7,12 @@ if (( $# > 1 )) || [[ $# == 1 && "$1" != --release ]]; then
   exit 2
 fi
 
+release_build=${STILLPORT_RELEASE_BUILD:-}
+if [[ -n "$release_build" && ( "$release_build" == *[^0-9]* || ${1:-} != --release ) ]]; then
+  print -u2 "STILLPORT_RELEASE_BUILD requires a numeric build number and --release."
+  exit 2
+fi
+
 app=dist/Stillport.app
 mkdir -p "$app/Contents/"{MacOS,Resources} .build/Stillport.iconset
 
@@ -27,6 +33,10 @@ else
 fi
 
 cp Info.plist "$app/Contents/"
+if [[ -n "$release_build" ]]; then
+  build=$(plutil -extract CFBundleVersion raw Info.plist)
+  plutil -replace CFBundleVersion -string "$build.$release_build" "$app/Contents/Info.plist"
+fi
 cp LICENSE "$app/Contents/Resources/"
 swift Diagnostics/Icon.swift
 iconutil -c icns .build/Stillport.iconset -o "$app/Contents/Resources/Stillport.icns"
@@ -39,7 +49,18 @@ if [[ ${1:-} == --release ]]; then
     print -u2 "The release requires both arm64 and x86_64 binaries."
     exit 1
   fi
+  dependencies=$(otool -arch all -L "$app/Contents/MacOS/Stillport")
+  printf '%s\n' "$dependencies" | awk '
+    /^[[:space:]]/ && $1 !~ /^\/(System\/Library|usr\/lib)\// {
+      print "Non-system runtime dependency: " $1 > "/dev/stderr"
+      invalid = 1
+    }
+    END { exit invalid }
+  '
   version=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
+  if [[ -n "$release_build" ]]; then
+    version="$version-build.$release_build"
+  fi
   archive="Stillport-$version-macOS-universal.zip"
   (
     cd dist

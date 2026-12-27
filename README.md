@@ -8,7 +8,7 @@ Stillport is a native macOS app for importing original photos and videos from US
 2. Unzip it and move `Stillport.app` to Applications.
 3. Open Stillport and allow access to removable volumes if macOS asks.
 
-Requires macOS 14 or later. The release contains Apple Silicon and Intel binaries. The app is ad hoc signed and distributed without Apple notarization. If macOS blocks the first launch, follow Apple's instructions for allowing a specific trusted app in Privacy & Security. [Apple Support](https://support.apple.com/en-us/102445)
+Requires macOS 14 or later. The ZIP contains a self-contained app for Apple Silicon and Intel. macOS supplies its runtime libraries. You can run it without Python, FFmpeg, Homebrew, or developer tools. The app is ad hoc signed and distributed without Apple notarization. If macOS blocks the first launch, follow Apple's instructions for allowing a specific trusted app in Privacy & Security. [Apple Support](https://support.apple.com/en-us/102445)
 
 ## Import
 
@@ -51,5 +51,9 @@ open dist/Stillport.app
 The build uses Swift and macOS frameworks with no third-party runtime dependencies. Use `./test.sh --large` to exercise a transfer over 4 GiB. It needs about 4.3 GB of free temporary space.
 
 To build and archive both architectures, run `./package.sh --release`. The app, ZIP, and SHA-256 checksum are written to `dist/`. Verify a downloaded ZIP alongside its checksum with `shasum -a 256 -c Stillport-<version>-macOS-universal.zip.sha256`, replacing `<version>` with the release version.
+
+## Automated releases
+
+GitHub Actions tests and packages every push to `main`, then publishes a universal ZIP and its SHA-256 checksum under a build-numbered tag such as `v0.4.1-build.12`. Pull requests run the same build and tests. Publishing uses the repository's GitHub Actions token.
 
 Licensed under the [MIT License](LICENSE).
