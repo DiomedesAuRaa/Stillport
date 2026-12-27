@@ -45,7 +45,7 @@ if [[ ${1:-} == --release ]]; then
     cd dist
     temporary=$(mktemp -d .archive.XXXXXXXX)
     trap 'rm -rf -- "$temporary"' EXIT
-    ditto -c -k --keepParent Stillport.app "$temporary/$archive"
+    ditto -c -k --norsrc --keepParent Stillport.app "$temporary/$archive"
     mv -f "$temporary/$archive" "$archive"
     shasum -a 256 "$archive" > "$archive.sha256"
     shasum -a 256 -c "$archive.sha256"
