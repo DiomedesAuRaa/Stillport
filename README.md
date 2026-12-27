@@ -1,0 +1,55 @@
+# Stillport
+
+Stillport is a native macOS app for importing original photos and videos from USB cameras and memory cards. It checks what's already in your destination, copies only the files you choose, and verifies each completed copy.
+
+## Install
+
+1. Download the ZIP from [Releases](https://github.com/DiomedesAuRaa/Stillport/releases/latest).
+2. Unzip it and move `Stillport.app` to Applications.
+3. Open Stillport and allow access to removable volumes if macOS asks.
+
+Requires macOS 14 or later. The release contains Apple Silicon and Intel binaries. The app is ad hoc signed and distributed without Apple notarization. If macOS blocks the first launch, follow Apple's instructions for allowing a specific trusted app in Privacy & Security. [Apple Support](https://support.apple.com/en-us/102445)
+
+## Import
+
+1. Connect a USB camera, insert a card, or choose a source folder.
+2. Choose a destination. You can use a local folder, external drive, or mounted network share. **Preserve folders** keeps the source layout and includes sidecars.
+3. Review **Missing here**, **Needs verification**, and **Conflicts** in the sidebar. Search or filter to narrow the current results.
+4. Choose **Import New Files** or select individual files to import. Bulk actions apply to the current results. Use **Verify Matches** to compare existing copies.
+
+Stillport remembers each recognized USB camera's last destination and scans it when the camera reconnects. To have macOS open Stillport on connection, select the connected camera in Image Capture and choose Stillport under **Connecting this camera opens**. [Image Capture User Guide](https://support.apple.com/guide/image-capture/welcome/mac)
+
+## What verification means
+
+| Status | Meaning |
+| --- | --- |
+| Missing here | No file exists at the planned destination. |
+| Needs verification | The destination has a file with the same name and size. |
+| Verified duplicate | The source and destination matched in a SHA-256 comparison. |
+| Verified earlier | A previous comparison matched and the saved file identifiers and timestamps still match. Use **Verify Again** to reread the bytes. |
+| Imported | Stillport copied the file and verified the written bytes. |
+| Conflict | The file contents, size, type, or planned destination conflict. |
+
+Stillport copies originals in bounded chunks. It verifies temporary output before publishing it and uses an exclusive rename to protect existing files. Camera operations are read-only for media. Imports require an explicit action. After an interruption, retry the unfinished file from the beginning.
+
+Previously verified results rely on metadata to detect changes. If you want a fresh byte comparison, choose **Verify Again** or **Recheck Saved Matches**. The app stores verification records locally in a database capped at 4 MiB. It also keeps destination preferences and an import log on the Mac. The log can contain filenames and paths. Redact these before sharing diagnostics. Stillport runs offline.
+
+## Compatibility
+
+The Canon EOS R6 Mark III was tested over USB with JPEG, CR3 RAW, and a 4K MP4. The app recognizes Canon HEIF, CRM RAW video, MP4 proxies, and XML sidecars. USB support and thumbnails depend on the camera and macOS. For very large recordings or cameras with limited USB support, use a mounted card. See [hardware notes](HARDWARE.md) for the tested paths and limitations.
+
+## Build and test
+
+Install Xcode or Apple's Command Line Tools, then run:
+
+```sh
+./test.sh
+./package.sh
+open dist/Stillport.app
+```
+
+The build uses Swift and macOS frameworks with no third-party runtime dependencies. Use `./test.sh --large` to exercise a transfer over 4 GiB. It needs about 4.3 GB of free temporary space.
+
+To build and archive both architectures, run `./package.sh --release`. The app, ZIP, and SHA-256 checksum are written to `dist/`. Verify a downloaded ZIP alongside its checksum with `shasum -a 256 -c Stillport-<version>-macOS-universal.zip.sha256`, replacing `<version>` with the release version.
+
+Licensed under the [MIT License](LICENSE).
