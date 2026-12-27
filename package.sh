@@ -34,7 +34,7 @@ codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 
 if [[ ${1:-} == --release ]]; then
-  lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/Stillport"
+  lipo "$app/Contents/MacOS/Stillport" -verify_arch arm64 x86_64
   version=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
   archive="Stillport-$version-macOS-universal.zip"
   (
